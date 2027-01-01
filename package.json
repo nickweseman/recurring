@@ -1,0 +1,32 @@
+{
+  "name": "recurring-auditor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:worker": "wrangler dev",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "deploy": "wrangler d1 migrations apply recurring-db --remote && vite build && wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply recurring-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply recurring-db --remote",
+    "cf-typegen": "wrangler types"
+  },
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "latest",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7",
+    "vitest": "^3.0.4",
+    "wrangler": "^4.0.0"
+  }
+}

@@ -1,0 +1,47 @@
+# AGENTS.md
+
+Series-level recurring expense, renewal, and cash-flow auditor built on Cloudflare Workers with Static Assets, D1, Cron Triggers, Workers AI, and Cloudflare Email Sending, exposing a dual-auth MCP server (`/mcp`).
+
+## Status (as of 2027-01-01)
+- Core detection engine, expected-vs-actual matcher, 90-day forecast, checking cash-flow safety, backtest engine, dual-auth MCP/OAuth 2.1 server, Pass 2 Tier A & Tier B services, and responsive React SPA implemented.
+- Automated tests: **20 passed (20)** across `tests/engine.test.ts` (17) and `tests/mcp-auth.test.ts` (3); `tsc --noEmit` and `vite build` pass.
+- D1 database `recurring-db` (`103122de-08f8-42b7-9a17-8be7a7db3082`) provisioned on Cloudflare.
+- Deploy path: push to `master` = deploy via Cloudflare Workers Builds (D1 migrations first, then `vite build` + Worker deploy). Rollback via Cloudflare Workers Deployments or `git revert`.
+
+## Where work picks up next
+- Connect upstream secrets (`MONARCH_MCP_URL`, `MONARCH_MCP_TOKEN`, `YAHOO_MCP_URL`, `YAHOO_MCP_TOKEN`, `MCP_BEARER_TOKEN_HASH`, `DIGEST_TO_EMAIL`, `DIGEST_FROM_EMAIL`, `PUBLIC_ORIGIN`) on the Worker, run initial chunked Monarch backfill, and confirm real-history backtest numbers and green dot on the index health check.
+
+## Layout
+- `src/engine/` — Pure TypeScript detection, normalization, expected-vs-actual matching, forecasting, cash-flow safety, card optimization, inflation index, quarterly review, backtest, and generic synthetic fixtures.
+- `src/worker/` — Cloudflare Worker entrypoint (`index.ts`), D1 layer (`db.ts`), REST API (`api.ts`), dual-auth MCP + OAuth 2.1/PKCE/DCR server (`mcp-server.ts`), upstream MCP chunked sync & email parser (`mcp-client.ts`), Workers AI helpers (`ai.ts`), and Email Sending digest (`digest.ts`).
+- `src/ui/` — Vite + React 19 responsive SPA (`Dashboard`, `Series` + Detail + What-If, `Forecast` + Cash-Flow Safety, `Findings`, `Review`, `Insights`, `Accounts`, `Settings`).
+- `migrations/0001_init.sql` — D1 schema.
+- `tests/` — Vitest unit tests for engine and MCP/OAuth auth.
+
+## Rules (do not regress)
+- Posted transactions only for detection and price-creep; pair/exclude refunds within 21 days.
+- Stale accounts must render `unknown_stale`, never `overdue`.
+- Checking Cash-Flow Safety must strictly exclude credit-card-billed subscriptions so CC autopay is never double-counted.
+- User corrections (`series_corrections`, `merchant_aliases`) survive re-detection forever; dismissed items never re-ask.
+- Public-repo safety: keep `recurring-auditor-spec.md` git-ignored; zero personal names, emails, secrets, or private hostnames in committed files.
+- Non-printing footer `Build <7-char sha>` on every deployed page.
+- Whole-host Access app policies must read `Nick only`, `Index health check`.
+
+## OAuth Revocation
+To instantly revoke all OAuth 2.1 grants without affecting the static bearer token:
+```bash
+npx wrangler d1 execute recurring-db --remote --command "UPDATE oauth_tokens SET revoked = 1; DELETE FROM oauth_codes;"
+```
+
+## Working rules
+- Follow global conventions in `C:\dev\dev-backup-scripts\AGENTS-global.md`.
+- Default branch is `master` (LF line endings via `.gitattributes`).
+
+## Environment
+- Windows 11, PowerShell 5.1, Node v26.15.1, npm 11.21.3.
+
+## Decided: do not raise again
+- Cloudflare Worker with Static Assets chosen over Cloudflare Pages (2027-01-01) — single deployable with native Cron Triggers, D1, Workers AI, Email Sending, and clean `/mcp` + `/.well-known/*` routing.
+
+## History
+- 2027-01-01: Initial full autonomous build (v1 + Pass 2 Tier A & B + dual-auth MCP/OAuth 2.1 + D1 migrations + responsive SPA).

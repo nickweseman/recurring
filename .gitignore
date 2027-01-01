@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.wrangler/
+.env*
+.dev.vars
+.claude/
+data/allowed_hosts.txt
+recurring-auditor-spec.md
+*.local
+*.log
