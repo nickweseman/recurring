@@ -403,8 +403,8 @@ export function computeNextExpectedDate(
   return addDays(lastSeen, cadenceDays);
 }
 
-function stableSeriesId(merchantKey: string, accountId: string, clusterIndex: number): string {
-  return `ser_${merchantKey}_${accountId.replace(/[^a-zA-Z0-9]/g, '')}_${clusterIndex}`;
+function stableSeriesId(merchantKey: string, accountId: string, clusterIndex: number, isInflow = false): string {
+  return `ser_${merchantKey}_${accountId.replace(/[^a-zA-Z0-9]/g, '')}_${isInflow ? 'in_' : ''}${clusterIndex}`;
 }
 
 export function detectSeries(
@@ -470,7 +470,7 @@ export function detectSeries(
           const lead = settings.cancel_lead_annual_days;
           const monthsAgo = Math.round(ageDays / 30);
           detected.push({
-            id: stableSeriesId(group.merchantKey, group.accountId, idx),
+            id: stableSeriesId(group.merchantKey, group.accountId, idx, group.isInflow),
             merchant_key: group.merchantKey,
             display_name: group.displayName,
             account_id: group.accountId,
@@ -557,7 +557,7 @@ export function detectSeries(
           : settings.cancel_lead_monthly_days;
 
       detected.push({
-        id: stableSeriesId(group.merchantKey, group.accountId, idx),
+        id: stableSeriesId(group.merchantKey, group.accountId, idx, group.isInflow),
         merchant_key: group.merchantKey,
         display_name: subClusters.length > 1 ? `${group.displayName} ($${expectedAmount.toFixed(2)})` : group.displayName,
         account_id: group.accountId,
