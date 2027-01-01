@@ -553,6 +553,10 @@ export async function handleMcpEndpoint(request: Request, env: Env): Promise<Res
   const origin = getPublicOrigin(request, env);
   const wwwAuth = `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
 
+  if (request.method === 'DELETE') {
+    return new Response(null, { status: 204 });
+  }
+
   if (request.method === 'GET') {
     return jsonResponse(
       { error: 'method_not_allowed', message: 'Use POST for JSON-RPC MCP requests' },
@@ -573,14 +577,25 @@ export async function handleMcpEndpoint(request: Request, env: Env): Promise<Res
     return jsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
   }
 
+  // JSON-RPC notifications (e.g., notifications/initialized) must return 202 Accepted per MCP Streamable HTTP spec
+  if (rpc.method?.startsWith('notifications/') || (rpc.id === undefined && rpc.method)) {
+    return new Response(null, { status: 202 });
+  }
+
   const id = rpc.id ?? null;
 
+  if (rpc.method === 'ping') {
+    return jsonResponse({ jsonrpc: '2.0', id, result: {} });
+  }
+
   if (rpc.method === 'initialize') {
+    const requestedVersion =
+      typeof rpc.params?.protocolVersion === 'string' ? rpc.params.protocolVersion : '2025-03-26';
     return jsonResponse({
       jsonrpc: '2.0',
       id,
       result: {
-        protocolVersion: '2025-03-26',
+        protocolVersion: requestedVersion,
         capabilities: { tools: {} },
         serverInfo: { name: 'recurring-auditor-mcp', version: '1.0.0' },
       },
