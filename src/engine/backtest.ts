@@ -57,16 +57,23 @@ export function runBacktest(
   let tp = 0;
   let fp = 0;
 
+  const actualByKey = new Map<string, Transaction[]>();
+  for (const tx of actualFutureTxs) {
+    const key = `${tx.account_id}::${tx.merchant_normalized || normalizeMerchant(tx.merchant_raw, aliases).key}`;
+    const list = actualByKey.get(key);
+    if (list) list.push(tx);
+    else actualByKey.set(key, [tx]);
+  }
+  const seriesById = new Map(activeSeries.map((s) => [s.id, s]));
+
   for (const pred of forecast.items) {
-    const s = activeSeries.find((x) => x.id === pred.series_id);
+    const s = seriesById.get(pred.series_id);
     if (!s) continue;
     const win = Math.max(5, s.next_window_days);
-    const match = actualFutureTxs.find((tx) => {
-      if (matchedActualIds.has(tx.id)) return false;
-      if (tx.account_id !== s.account_id) return false;
-      if (normalizeMerchant(tx.merchant_raw, aliases).key !== s.merchant_key) return false;
-      return Math.abs(daysBetween(pred.date, tx.date)) <= win;
-    });
+    const candidates = actualByKey.get(`${s.account_id}::${s.merchant_key}`) || [];
+    const match = candidates.find(
+      (tx) => !matchedActualIds.has(tx.id) && Math.abs(daysBetween(pred.date, tx.date)) <= win
+    );
 
     if (match) {
       matchedActualIds.add(match.id);

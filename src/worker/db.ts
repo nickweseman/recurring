@@ -267,7 +267,11 @@ export async function upsertTransactions(db: D1Database, txs: Transaction[]): Pr
  * Re-run detection + expected-vs-actual matching + findings on cached D1 data,
  * preserving permanent user corrections, usage marks, email-predicted series, and dismissed/snoozed findings.
  */
-export async function recomputeAll(db: D1Database, asOfDate = todayIso()): Promise<{
+export async function recomputeAll(
+  db: D1Database,
+  asOfDate = todayIso(),
+  options?: { runBacktest?: boolean }
+): Promise<{
   seriesCount: number;
   findingsCount: number;
   backtest: BacktestReport | null;
@@ -442,9 +446,9 @@ export async function recomputeAll(db: D1Database, asOfDate = todayIso()): Promi
     await db.batch(fndStmts.slice(i, i + 50));
   }
 
-  // Compute and store a fresh backtest snapshot if we have >= 90 days of history
+  // Compute and store a backtest snapshot only when requested (keeps chunked syncs fast under Worker CPU limits)
   let backtest: BacktestReport | null = null;
-  if (transactions.length >= 10) {
+  if (options?.runBacktest && transactions.length >= 10) {
     const btAsOf = addDays(asOfDate, -75);
     backtest = runBacktest(accounts, transactions, btAsOf, 60, settings, aliases);
     await db
@@ -521,7 +525,7 @@ export async function seedSyntheticDemo(env: Env): Promise<{
     .bind(now, now, ds.accounts.length, ds.transactions.length, now)
     .run();
 
-  const res = await recomputeAll(env.DB, ds.asOfDate);
+  const res = await recomputeAll(env.DB, ds.asOfDate, { runBacktest: true });
   return {
     accounts: ds.accounts.length,
     transactions: ds.transactions.length,

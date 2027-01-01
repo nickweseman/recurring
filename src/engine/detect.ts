@@ -40,18 +40,28 @@ export interface DetectResult {
  */
 export function findRefundedTransactionIds(txs: Transaction[]): Set<string> {
   const refunded = new Set<string>();
-  const posted = txs.filter((t) => !t.is_pending);
-  const outflows = posted.filter((t) => t.amount < 0);
-  const credits = posted.filter((t) => t.amount > 0);
+  const outflowsByKey = new Map<string, Transaction[]>();
+  const credits: Array<{ tx: Transaction; key: string }> = [];
 
-  for (const credit of credits) {
-    const creditNorm = normalizeMerchant(credit.merchant_raw).key;
-    const match = outflows.find((out) => {
+  for (const t of txs) {
+    if (t.is_pending) continue;
+    const normKey = t.merchant_normalized || normalizeMerchant(t.merchant_raw).key;
+    const mapKey = `${t.account_id}::${normKey}`;
+    if (t.amount < 0) {
+      const list = outflowsByKey.get(mapKey);
+      if (list) list.push(t);
+      else outflowsByKey.set(mapKey, [t]);
+    } else if (t.amount > 0) {
+      credits.push({ tx: t, key: mapKey });
+    }
+  }
+
+  for (const { tx: credit, key } of credits) {
+    const candidates = outflowsByKey.get(key);
+    if (!candidates) continue;
+    const match = candidates.find((out) => {
       if (refunded.has(out.id)) return false;
-      if (out.account_id !== credit.account_id) return false;
-      if (normalizeMerchant(out.merchant_raw).key !== creditNorm) return false;
-      const diffAmt = Math.abs(Math.abs(out.amount) - credit.amount);
-      if (diffAmt > 0.05) return false;
+      if (Math.abs(Math.abs(out.amount) - credit.amount) > 0.05) return false;
       const deltaDays = daysBetween(out.date, credit.date);
       return deltaDays >= 0 && deltaDays <= 21;
     });

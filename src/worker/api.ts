@@ -419,7 +419,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     return jsonResponse(await runDigest(env, body));
   }
 
-  // Backtest on demand
+  // Backtest on demand (persists latest snapshot to backtest_runs for Dashboard/Footer)
   if (path === '/api/backtest' && method === 'POST') {
     const body = (await request.json().catch(() => ({}))) as { as_of_date?: string; horizon_days?: number };
     const [accounts, transactions, settings, aliases] = await Promise.all([
@@ -428,14 +428,37 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
       getSettings(env.DB),
       getAliases(env.DB),
     ]);
+    const defaultAsOf = new Date(Date.now() - 75 * 86_400_000).toISOString().slice(0, 10);
     const report = runBacktest(
       accounts,
       transactions,
-      body.as_of_date || '2026-10-15',
+      body.as_of_date || defaultAsOf,
       Number(body.horizon_days || 60),
       settings,
       aliases
     );
+    await env.DB.prepare(
+      `INSERT INTO backtest_runs (id, as_of_date, horizon_days, precision_score, recall_score, f1_score, true_positives, false_positives, false_negatives, details_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        `bt_${Date.now()}`,
+        report.as_of_date,
+        report.horizon_days,
+        report.precision,
+        report.recall,
+        report.f1,
+        report.true_positives,
+        report.false_positives,
+        report.false_negatives,
+        JSON.stringify({
+          matched_examples: report.matched_examples,
+          missed_examples: report.missed_examples,
+          false_positive_examples: report.false_positive_examples,
+        }),
+        new Date().toISOString()
+      )
+      .run();
     return jsonResponse({ report });
   }
 

@@ -56,6 +56,18 @@ export function evaluateMatchesAndFindings(
   const stoppedSeries: Series[] = [];
   const newSeries: Series[] = [];
 
+  // Pre-index transactions by (account_id, merchant_key) for O(1) matching
+  const postedByKey = new Map<string, Transaction[]>();
+  const pendingByKey = new Map<string, Transaction[]>();
+  for (const t of transactions) {
+    const normKey = t.merchant_normalized || normalizeMerchant(t.merchant_raw).key;
+    const mapKey = `${t.account_id}::${normKey}`;
+    const target = t.is_pending ? pendingByKey : postedByKey;
+    const list = target.get(mapKey);
+    if (list) list.push(t);
+    else target.set(mapKey, [t]);
+  }
+
   for (const s of activeOrReview) {
     const account = accountMap.get(s.account_id);
     const stale = isAccountStale(account, asOfDate, settings.stale_account_days);
@@ -63,23 +75,16 @@ export function evaluateMatchesAndFindings(
     // Check latest expected occurrence
     const expDate = s.next_expected_date;
     const win = s.next_window_days || settings.match_window_days;
+    const lookupKey = `${s.account_id}::${s.merchant_key}`;
+    const evidenceSet = new Set(s.evidence_tx_ids);
 
     // Look for posted or pending transaction matching this expected occurrence
-    const matchingPosted = transactions.find((t) => {
-      if (t.is_pending) return false;
-      if (t.account_id !== s.account_id) return false;
-      if (normalizeMerchant(t.merchant_raw).key !== s.merchant_key) return false;
-      if (s.evidence_tx_ids.includes(t.id)) return false;
-      return Math.abs(daysBetween(expDate, t.date)) <= win;
-    });
+    const matchingPosted = (postedByKey.get(lookupKey) || []).find(
+      (t) => !evidenceSet.has(t.id) && Math.abs(daysBetween(expDate, t.date)) <= win
+    );
 
     const matchingPending = !matchingPosted
-      ? transactions.find((t) => {
-          if (!t.is_pending) return false;
-          if (t.account_id !== s.account_id) return false;
-          if (normalizeMerchant(t.merchant_raw).key !== s.merchant_key) return false;
-          return Math.abs(daysBetween(expDate, t.date)) <= win;
-        })
+      ? (pendingByKey.get(lookupKey) || []).find((t) => Math.abs(daysBetween(expDate, t.date)) <= win)
       : undefined;
 
     const daysPastExpected = daysBetween(expDate, asOfDate);

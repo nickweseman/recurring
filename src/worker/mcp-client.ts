@@ -407,10 +407,11 @@ export async function syncMonarchChunk(env: Env, options?: { fullReset?: boolean
     }
 
     const endDate = cursor.backfillComplete ? today : cursor.nextEndDate;
-    const startDate = cursor.backfillComplete ? addDays(today, -35) : addDays(endDate, -90);
+    const startDate = cursor.backfillComplete ? addDays(today, -35) : addDays(endDate, -60);
     const clampedStart = startDate < oldestTarget ? oldestTarget : startDate;
 
     const txArgs = buildTxArguments(transactionsToolDef.inputSchema, clampedStart, endDate);
+    if ('limit' in txArgs) txArgs.limit = 500;
     const rawTxRes = await callUpstreamMcp(
       env.MONARCH_MCP_URL,
       env.MONARCH_MCP_TOKEN,
