@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { apiGet, apiPost, fmtMoney } from '../api';
 import { annualizeAmount, monthlyAmount } from '../../engine/normalize';
+import { IconArrowLeft, IconSparkles, MerchantAvatar } from '../components/Icons';
 
 export interface SeriesRow {
   id: string;
@@ -32,6 +33,8 @@ export interface SeriesRow {
   latest_occurrence?: { state: string; note?: string | null } | null;
 }
 
+const PAGE_SIZE = 50;
+
 export function SeriesView({
   selectedId,
   onSelect,
@@ -45,8 +48,12 @@ export function SeriesView({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('active');
   const [typeFilter, setTypeFilter] = useState('expense');
+  const [cadenceFilter, setCadenceFilter] = useState('all');
+  const [modelFilter, setModelFilter] = useState('all');
   const [ownerFilter, setOwnerFilter] = useState('all');
-  const [sortBy, setSortBy] = useState<'amount' | 'next_date' | 'confidence' | 'name'>('amount');
+  const [taxOnly, setTaxOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<'annual' | 'amount' | 'next_date' | 'confidence' | 'name'>('annual');
+  const [page, setPage] = useState(1);
   const [selectedBulk, setSelectedBulk] = useState<Set<string>>(new Set());
   const [whatIfOff, setWhatIfOff] = useState<Set<string>>(new Set());
 
@@ -59,23 +66,43 @@ export function SeriesView({
     load();
   }, []);
 
+  useEffect(() => {
+    setPage(1);
+  }, [search, statusFilter, typeFilter, cadenceFilter, modelFilter, ownerFilter, taxOnly, sortBy]);
+
   const filtered = useMemo(() => {
     return rows
       .filter((r) => (statusFilter === 'all' ? true : r.status === statusFilter))
       .filter((r) => (typeFilter === 'all' ? true : r.series_type === typeFilter))
+      .filter((r) => (cadenceFilter === 'all' ? true : r.cadence === cadenceFilter))
+      .filter((r) => (modelFilter === 'all' ? true : r.amount_model === modelFilter))
       .filter((r) => (ownerFilter === 'all' ? true : (r.owner_tag || 'Unassigned') === ownerFilter))
+      .filter((r) => (taxOnly ? r.tax_relevant : true))
       .filter((r) =>
         `${r.display_name} ${r.account_name} ${r.cadence} ${r.notes || ''}`
           .toLowerCase()
           .includes(search.toLowerCase())
       )
       .sort((a, b) => {
+        if (sortBy === 'annual') {
+          return annualizeAmount(b.expected_amount, b.cadence_days) - annualizeAmount(a.expected_amount, a.cadence_days);
+        }
         if (sortBy === 'amount') return b.expected_amount - a.expected_amount;
         if (sortBy === 'next_date') return a.next_expected_date.localeCompare(b.next_expected_date);
         if (sortBy === 'confidence') return b.confidence - a.confidence;
         return a.display_name.localeCompare(b.display_name);
       });
-  }, [rows, statusFilter, typeFilter, ownerFilter, search, sortBy]);
+  }, [rows, statusFilter, typeFilter, cadenceFilter, modelFilter, ownerFilter, taxOnly, search, sortBy]);
+
+  const filteredTotals = useMemo(() => {
+    let monthly = 0;
+    let annual = 0;
+    for (const r of filtered) {
+      monthly += monthlyAmount(r.expected_amount, r.cadence_days);
+      annual += annualizeAmount(r.expected_amount, r.cadence_days);
+    }
+    return { monthly, annual };
+  }, [filtered]);
 
   const whatIfSavings = useMemo(() => {
     let monthly = 0;
@@ -88,6 +115,9 @@ export function SeriesView({
     }
     return { monthly, annual };
   }, [rows, whatIfOff]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const pagedRows = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   const bulkDismiss = async () => {
     for (const id of selectedBulk) {
@@ -122,6 +152,15 @@ export function SeriesView({
 
   return (
     <div className="stack">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Recurring Series</h1>
+          <p className="page-subtitle">
+            Series-level detection clustered by merchant, account, amount pattern, and anchor day
+          </p>
+        </div>
+      </div>
+
       {whatIfOff.size > 0 && (
         <div className="banner info">
           <div>
@@ -139,22 +178,37 @@ export function SeriesView({
             placeholder="Search merchant, account, notes..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            style={{ flex: '1 1 200px' }}
+            style={{ flex: '1 1 220px' }}
           />
           <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-            <option value="active">Active</option>
-            <option value="review">Review Queue</option>
-            <option value="predicted_from_email">Email Predicted</option>
-            <option value="cancelled">Cancelled</option>
-            <option value="dismissed">Dismissed</option>
+            <option value="active">Status: Active</option>
+            <option value="review">Status: Review Queue</option>
+            <option value="predicted_from_email">Status: Email Predicted</option>
+            <option value="cancelled">Status: Cancelled</option>
+            <option value="dismissed">Status: Dismissed</option>
             <option value="all">All Statuses</option>
           </select>
           <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
-            <option value="expense">Expenses</option>
-            <option value="income">Income</option>
-            <option value="cc_payment">CC Payments</option>
-            <option value="transfer">Transfers</option>
+            <option value="expense">Type: Expenses</option>
+            <option value="income">Type: Income</option>
+            <option value="cc_payment">Type: CC Payments</option>
+            <option value="transfer">Type: Transfers</option>
             <option value="all">All Types</option>
+          </select>
+          <select value={cadenceFilter} onChange={(e) => setCadenceFilter(e.target.value)}>
+            <option value="all">All Cadences</option>
+            <option value="weekly">Weekly</option>
+            <option value="biweekly">Biweekly</option>
+            <option value="twice_monthly">Twice Monthly</option>
+            <option value="monthly">Monthly</option>
+            <option value="quarterly">Quarterly</option>
+            <option value="semiannual">Semiannual</option>
+            <option value="annual">Annual</option>
+          </select>
+          <select value={modelFilter} onChange={(e) => setModelFilter(e.target.value)}>
+            <option value="all">Fixed &amp; Variable</option>
+            <option value="fixed">Fixed Only</option>
+            <option value="variable">Variable Only</option>
           </select>
           <select value={ownerFilter} onChange={(e) => setOwnerFilter(e.target.value)}>
             <option value="all">All Owners</option>
@@ -165,20 +219,40 @@ export function SeriesView({
             <option value="Household">Household</option>
           </select>
           <select value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)}>
-            <option value="amount">Sort: Amount</option>
+            <option value="annual">Sort: Annual Cost</option>
+            <option value="amount">Sort: Charge Amount</option>
             <option value="next_date">Sort: Next Date</option>
             <option value="confidence">Sort: Confidence</option>
             <option value="name">Sort: Name</option>
           </select>
+          <label className="row" style={{ fontSize: 12.5, color: 'var(--muted)', cursor: 'pointer' }}>
+            <input type="checkbox" checked={taxOnly} onChange={(e) => setTaxOnly(e.target.checked)} />
+            Tax only
+          </label>
+        </div>
+
+        <div className="summary-strip">
+          <div>
+            Showing <strong className="num">{filtered.length}</strong> series
+          </div>
+          <div className="row" style={{ gap: 18 }}>
+            <span>
+              Filtered Monthly: <strong className="num" style={{ color: '#fff' }}>{fmtMoney(filteredTotals.monthly)}</strong>
+            </span>
+            <span>
+              Filtered Annualized: <strong className="num" style={{ color: 'var(--accent)' }}>{fmtMoney(filteredTotals.annual)}</strong>
+            </span>
+          </div>
         </div>
 
         {selectedBulk.size > 0 && (
           <div className="toolbar">
-            <span className="muted">{selectedBulk.size} selected</span>
+            <span className="badge info">{selectedBulk.size} selected</span>
             <button className="btn sm danger" onClick={bulkDismiss}>Bulk Dismiss</button>
             {selectedBulk.size === 2 && (
               <button className="btn sm primary" onClick={bulkMerge}>Merge Selected (2)</button>
             )}
+            <button className="btn sm ghost" onClick={() => setSelectedBulk(new Set())}>Clear</button>
           </div>
         )}
 
@@ -186,25 +260,26 @@ export function SeriesView({
           <table>
             <thead>
               <tr>
-                <th></th>
+                <th style={{ width: 32 }}></th>
                 <th>Series</th>
                 <th>Account</th>
                 <th>Cadence</th>
-                <th>Expected</th>
-                <th>Next Date</th>
-                <th>Cancel-By</th>
-                <th>Status / Conf</th>
-                <th>What-If</th>
+                <th>Charge</th>
+                <th>Annualized</th>
+                <th>Next / Cancel-By</th>
+                <th>Status</th>
+                <th style={{ textAlign: 'right' }}>What-If</th>
               </tr>
             </thead>
             <tbody>
-              {filtered.map((r) => {
+              {pagedRows.map((r) => {
                 const isOff = whatIfOff.has(r.id);
+                const ann = annualizeAmount(r.expected_amount, r.cadence_days);
                 return (
                   <tr
                     key={r.id}
                     className="clickable"
-                    style={isOff ? { opacity: 0.45 } : undefined}
+                    style={isOff ? { opacity: 0.42 } : undefined}
                     onClick={() => onSelect(r.id)}
                   >
                     <td onClick={(e) => e.stopPropagation()}>
@@ -220,15 +295,23 @@ export function SeriesView({
                       />
                     </td>
                     <td>
-                      <strong>{r.display_name}</strong>
-                      <div className="row" style={{ marginTop: 2 }}>
-                        {r.owner_tag && <span className="badge info">{r.owner_tag}</span>}
-                        {r.tax_relevant && <span className="badge purple">Tax</span>}
-                        {r.seasonal_note && <span className="badge warn">{r.seasonal_note}</span>}
+                      <div className="merchant-cell">
+                        <MerchantAvatar name={r.display_name} />
+                        <div style={{ minWidth: 0 }}>
+                          <strong style={{ display: 'block', fontSize: 13.5 }}>{r.display_name}</strong>
+                          <div className="row" style={{ marginTop: 2, gap: 4 }}>
+                            {r.owner_tag && <span className="badge info">{r.owner_tag}</span>}
+                            {r.tax_relevant && <span className="badge purple">Tax</span>}
+                            {r.amount_model === 'variable' && <span className="badge">Variable</span>}
+                            {r.seasonal_note && <span className="badge warn">{r.seasonal_note}</span>}
+                          </div>
+                        </div>
                       </div>
                     </td>
                     <td className="muted">{r.account_name}</td>
-                    <td>{r.cadence.replace(/_/g, ' ')}</td>
+                    <td>
+                      <span className="badge">{r.cadence.replace(/_/g, ' ')}</span>
+                    </td>
                     <td className="num">
                       <strong>{fmtMoney(r.expected_amount)}</strong>
                       {r.amount_model === 'variable' && (
@@ -237,8 +320,11 @@ export function SeriesView({
                         </div>
                       )}
                     </td>
-                    <td className="num">{r.next_expected_date}</td>
-                    <td className="num">{r.cancel_by_date}</td>
+                    <td className="num muted">{fmtMoney(ann)}/yr</td>
+                    <td className="num" style={{ fontSize: 12.5 }}>
+                      <div>{r.next_expected_date}</div>
+                      <div className="muted" style={{ fontSize: 11 }}>by {r.cancel_by_date}</div>
+                    </td>
                     <td>
                       <span
                         className={`badge ${
@@ -251,11 +337,16 @@ export function SeriesView({
                       >
                         {r.latest_occurrence?.state?.replace(/_/g, ' ') || r.status}
                       </span>
-                      <div className="muted" style={{ fontSize: 11 }}>{Math.round(r.confidence * 100)}%</div>
+                      <div className="progress-track" style={{ width: 60, marginTop: 5 }} title={`Confidence ${Math.round(r.confidence * 100)}%`}>
+                        <div
+                          className={`progress-fill ${r.confidence >= 0.75 ? 'ok' : r.confidence >= 0.5 ? '' : 'warn'}`}
+                          style={{ width: `${Math.round(r.confidence * 100)}%` }}
+                        />
+                      </div>
                     </td>
-                    <td onClick={(e) => e.stopPropagation()}>
+                    <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
                       <button
-                        className="btn sm"
+                        className={`btn sm ${isOff ? 'primary' : ''}`}
                         onClick={() => {
                           const next = new Set(whatIfOff);
                           if (next.has(r.id)) next.delete(r.id);
@@ -272,6 +363,22 @@ export function SeriesView({
             </tbody>
           </table>
         </div>
+
+        {totalPages > 1 && (
+          <div className="pagination">
+            <span>
+              Page <strong className="num">{page}</strong> of <strong className="num">{totalPages}</strong> ({filtered.length} total)
+            </span>
+            <div className="row">
+              <button className="btn sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                Previous
+              </button>
+              <button className="btn sm" disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -302,6 +409,7 @@ function SeriesDetailPanel({ id, onBack }: { id: string; onBack: () => void }) {
   } | null>(null);
   const [decoded, setDecoded] = useState<{ decoded_name: string; category: string; confidence: number; source: string } | null>(null);
   const [decisionReason, setDecisionReason] = useState('');
+  const [loadingPacket, setLoadingPacket] = useState(false);
 
   const load = async () => {
     const d = await apiGet<SeriesDetailPayload>(`/api/series/${encodeURIComponent(id)}`);
@@ -315,11 +423,13 @@ function SeriesDetailPanel({ id, onBack }: { id: string; onBack: () => void }) {
     load();
   }, [id]);
 
-  if (!detail) return <div className="card muted">Loading series detail...</div>;
+  if (!detail) return <div className="card muted">Loading series detail…</div>;
 
   const s = detail.series;
   const chartTxs = [...detail.evidence_transactions].reverse();
   const maxAmt = Math.max(1, ...chartTxs.map((t) => Math.abs(t.amount)));
+  const medianY = 124 - (s.amount_median / maxAmt) * 98;
+  const annualCost = annualizeAmount(s.expected_amount, s.cadence_days);
 
   const apply = async (action: string, payload: Record<string, unknown> = {}) => {
     await apiPost(`/api/series/${encodeURIComponent(id)}/correction`, { action, payload });
@@ -342,8 +452,13 @@ function SeriesDetailPanel({ id, onBack }: { id: string; onBack: () => void }) {
   };
 
   const fetchActionPacket = async () => {
-    const res = await apiPost<{ packet: typeof packet }>(`/api/series/${encodeURIComponent(id)}/action-packet`);
-    setPacket(res.packet);
+    setLoadingPacket(true);
+    try {
+      const res = await apiPost<{ packet: typeof packet }>(`/api/series/${encodeURIComponent(id)}/action-packet`);
+      setPacket(res.packet);
+    } finally {
+      setLoadingPacket(false);
+    }
   };
 
   const runDecode = async () => {
@@ -355,29 +470,44 @@ function SeriesDetailPanel({ id, onBack }: { id: string; onBack: () => void }) {
   return (
     <div className="stack">
       <div className="row" style={{ justifyContent: 'space-between' }}>
-        <button className="btn" onClick={onBack}>← Back to Series</button>
+        <button className="btn sm" onClick={onBack}>
+          <IconArrowLeft size={14} /> Back to Series
+        </button>
         <div className="row">
           <button className="btn sm" onClick={markUsed}>Mark Used Today</button>
           <button className="btn sm" onClick={runDecode}>Decode Descriptor</button>
-          <button className="btn sm primary" onClick={fetchActionPacket}>Action Packet</button>
+          <button className="btn sm primary" onClick={fetchActionPacket} disabled={loadingPacket}>
+            <IconSparkles size={14} /> {loadingPacket ? 'Generating…' : 'Action Packet'}
+          </button>
         </div>
       </div>
 
+      {/* Hero Series Card */}
       <div className="card">
-        <div className="row" style={{ justifyContent: 'space-between' }}>
-          <div>
-            <h2 style={{ fontSize: 20, marginBottom: 4 }}>{s.display_name}</h2>
-            <div className="muted">
-              {detail.account?.name || s.account_id} · {s.cadence.replace(/_/g, ' ')} · {s.confidence_reason}
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+          <div className="merchant-cell" style={{ gap: 14 }}>
+            <MerchantAvatar name={s.display_name} />
+            <div>
+              <div className="row" style={{ gap: 8 }}>
+                <h1 className="page-title" style={{ fontSize: 22 }}>{s.display_name}</h1>
+                <span className="badge info">{s.cadence.replace(/_/g, ' ')}</span>
+                {s.owner_tag && <span className="badge purple">{s.owner_tag}</span>}
+                {s.tax_relevant && <span className="badge warn">Tax-Relevant</span>}
+              </div>
+              <div className="muted" style={{ marginTop: 4 }}>
+                {detail.account?.name || s.account_id} · {s.confidence_reason}
+              </div>
             </div>
           </div>
           <div style={{ textAlign: 'right' }}>
             <div className="kpi-value num" style={{ margin: 0 }}>{fmtMoney(s.expected_amount)}</div>
-            <div className="muted">Next: {s.next_expected_date} · Cancel-by: {s.cancel_by_date}</div>
+            <div className="muted num" style={{ fontSize: 12.5 }}>
+              {fmtMoney(annualCost)}/yr · Next {s.next_expected_date} · Cancel-by {s.cancel_by_date}
+            </div>
           </div>
         </div>
         {decoded && (
-          <div className="banner info" style={{ marginTop: 12, marginBottom: 0 }}>
+          <div className="banner info" style={{ marginTop: 14, marginBottom: 0 }}>
             <span>
               <strong>Descriptor Decoder ({decoded.source}):</strong> {decoded.decoded_name} ({decoded.category},{' '}
               {Math.round(decoded.confidence * 100)}% confidence)
@@ -387,64 +517,102 @@ function SeriesDetailPanel({ id, onBack }: { id: string; onBack: () => void }) {
       </div>
 
       {packet && (
-        <div className="card" style={{ borderColor: 'var(--accent)' }}>
-          <h3>On-Demand Action Packet ({packet.source})</h3>
+        <div className="card" style={{ borderColor: 'rgba(56, 189, 248, 0.45)' }}>
+          <div className="card-header">
+            <h3>On-Demand Action Packet</h3>
+            <span className="badge info">{packet.source} · cached 30d</span>
+          </div>
           {packet.cancel_url && (
-            <p>
+            <p style={{ marginTop: 0 }}>
               Subscription portal:{' '}
               <a href={packet.cancel_url} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>
                 {packet.cancel_url}
               </a>
             </p>
           )}
-          <ol style={{ paddingLeft: 18 }}>
+          <ol style={{ paddingLeft: 18, margin: '8px 0 12px' }}>
             {packet.cancel_steps.map((step, i) => (
-              <li key={i}>{step}</li>
+              <li key={i} style={{ marginBottom: 4 }}>{step}</li>
             ))}
           </ol>
-          <p><strong>Retention Script:</strong> {packet.retention_script}</p>
-          <p><strong>Expected Save Offer:</strong> {packet.expected_save_offer}</p>
+          <p style={{ margin: '8px 0' }}><strong>Retention Script:</strong> {packet.retention_script}</p>
+          <p style={{ margin: '8px 0' }}><strong>Expected Save Offer:</strong> {packet.expected_save_offer}</p>
           <div className="muted" style={{ fontSize: 12 }}>{packet.disclaimer}</div>
         </div>
       )}
 
       <div className="grid-2">
+        {/* Upgraded SVG Amount History Chart */}
         <div className="card">
-          <h3>Amount History Chart</h3>
+          <div className="card-header">
+            <h3>Amount History</h3>
+            <span className="muted num" style={{ fontSize: 12 }}>
+              Median {fmtMoney(s.amount_median)}
+            </span>
+          </div>
           {chartTxs.length === 0 ? (
             <div className="muted">No posted evidence transactions yet.</div>
           ) : (
-            <svg viewBox="0 0 420 140" style={{ width: '100%', height: 140 }}>
+            <svg viewBox="0 0 460 156" style={{ width: '100%', height: 156, display: 'block' }}>
+              <line x1="48" y1="26" x2="448" y2="26" stroke="rgba(148,163,184,0.12)" />
+              <line x1="48" y1="75" x2="448" y2="75" stroke="rgba(148,163,184,0.12)" />
+              <line x1="48" y1="124" x2="448" y2="124" stroke="rgba(148,163,184,0.22)" />
+              <text x="42" y="29" textAnchor="end" fill="#64748b" fontSize="10" fontFamily="JetBrains Mono, monospace">
+                ${Math.round(maxAmt)}
+              </text>
+              <text x="42" y="78" textAnchor="end" fill="#64748b" fontSize="10" fontFamily="JetBrains Mono, monospace">
+                ${Math.round(maxAmt / 2)}
+              </text>
+              <text x="42" y="127" textAnchor="end" fill="#64748b" fontSize="10" fontFamily="JetBrains Mono, monospace">
+                $0
+              </text>
+              {/* Dashed median line */}
+              <line x1="48" y1={medianY} x2="448" y2={medianY} stroke="#f59e0b" strokeDasharray="4 4" opacity="0.7" />
               {chartTxs.map((t, idx) => {
-                const barW = Math.max(8, Math.floor(380 / Math.max(1, chartTxs.length)) - 4);
-                const x = 20 + idx * (380 / Math.max(1, chartTxs.length));
-                const h = Math.max(6, (Math.abs(t.amount) / maxAmt) * 95);
-                const y = 115 - h;
+                const slot = 392 / Math.max(1, chartTxs.length);
+                const barW = Math.min(26, Math.max(6, slot - 5));
+                const x = 52 + idx * slot + (slot - barW) / 2;
+                const h = Math.max(4, (Math.abs(t.amount) / maxAmt) * 98);
+                const y = 124 - h;
                 return (
                   <g key={t.id}>
-                    <rect x={x} y={y} width={barW} height={h} rx="3" fill="#38bdf8" />
+                    <rect x={x} y={y} width={barW} height={h} rx="4" fill="#38bdf8" opacity="0.88" />
+                    {(idx === 0 || idx === chartTxs.length - 1 || idx === Math.floor(chartTxs.length / 2)) && (
+                      <text
+                        x={x + barW / 2}
+                        y={142}
+                        textAnchor="middle"
+                        fill="#64748b"
+                        fontSize="10"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {t.date.slice(2, 7)}
+                      </text>
+                    )}
                     <title>{`${t.date}: $${Math.abs(t.amount).toFixed(2)}`}</title>
                   </g>
                 );
               })}
-              <line x1="16" y1="116" x2="404" y2="116" stroke="#334155" />
             </svg>
           )}
-          <div className="muted">
-            Range: {fmtMoney(s.amount_min)} – {fmtMoney(s.amount_max)} (median {fmtMoney(s.amount_median)})
-            {s.last_used_at ? ` · Last used: ${s.last_used_at.slice(0, 10)}` : ''}
+          <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+            Observed range: <strong className="num">{fmtMoney(s.amount_min)} – {fmtMoney(s.amount_max)}</strong>
+            {s.last_used_at ? ` · Last used ${s.last_used_at.slice(0, 10)}` : ''}
           </div>
         </div>
 
+        {/* Corrections & Renewal Decision */}
         <div className="card">
-          <h3>Permanent Corrections & Renewal Decision</h3>
-          <div className="stack">
+          <div className="card-header">
+            <h3>Permanent Corrections &amp; Renewal Decision</h3>
+          </div>
+          <div className="stack-sm">
             <div className="row">
               <input value={rename} onChange={(e) => setRename(e.target.value)} style={{ flex: 1 }} />
               <button className="btn sm" onClick={() => apply('rename', { display_name: rename })}>Rename</button>
             </div>
             <div className="row">
-              <select value={owner} onChange={(e) => setOwner(e.target.value)}>
+              <select value={owner} onChange={(e) => setOwner(e.target.value)} style={{ flex: 1 }}>
                 <option value="">Owner: Unassigned</option>
                 <option value="Primary">Primary</option>
                 <option value="Partner">Partner</option>
@@ -452,50 +620,47 @@ function SeriesDetailPanel({ id, onBack }: { id: string; onBack: () => void }) {
                 <option value="Household">Household</option>
               </select>
               <button className="btn sm" onClick={() => apply('owner', { owner_tag: owner || null })}>Save Owner</button>
-              <button
-                className="btn sm"
-                onClick={() => apply('tax', { tax_relevant: !s.tax_relevant })}
-              >
-                {s.tax_relevant ? 'Tax: Yes ✓' : 'Mark Tax-Relevant'}
+              <button className={`btn sm ${s.tax_relevant ? 'primary' : ''}`} onClick={() => apply('tax', { tax_relevant: !s.tax_relevant })}>
+                {s.tax_relevant ? 'Tax ✓' : 'Tax Flag'}
               </button>
             </div>
             <div className="row">
-              <input
-                placeholder="Notes..."
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                style={{ flex: 1 }}
-              />
+              <input placeholder="Notes..." value={notes} onChange={(e) => setNotes(e.target.value)} style={{ flex: 1 }} />
               <button className="btn sm" onClick={() => apply('notes', { notes })}>Save Note</button>
             </div>
-            <div className="row">
+            <div className="row" style={{ marginTop: 4 }}>
               <button className="btn sm primary" onClick={() => apply('confirm')}>Confirm Active</button>
               <button className="btn sm" onClick={() => apply('cancel')}>Mark Cancelled</button>
               <button className="btn sm danger" onClick={() => apply('dismiss')}>Dismiss Forever</button>
             </div>
-            <hr style={{ borderColor: 'var(--border)', width: '100%' }} />
-            <div className="row">
-              <input
-                placeholder="Renewal decision reason..."
-                value={decisionReason}
-                onChange={(e) => setDecisionReason(e.target.value)}
-                style={{ flex: 1 }}
-              />
-              <button className="btn sm" onClick={() => recordDecision('keep')}>Decide: Keep</button>
-              <button className="btn sm danger" onClick={() => recordDecision('cancel')}>Decide: Cancel</button>
-            </div>
-            {detail.decisions.length > 0 && (
-              <div className="muted" style={{ fontSize: 12 }}>
-                Latest decision: <strong>{detail.decisions[0].decision}</strong> ({detail.decisions[0].created_at.slice(0, 10)})
-                {detail.decisions[0].reason ? ` — ${detail.decisions[0].reason}` : ''}
+            <div style={{ borderTop: '1px solid var(--border)', margin: '8px 0 4px', paddingTop: 10 }}>
+              <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>Renewal Decision Log</div>
+              <div className="row">
+                <input
+                  placeholder="Decision rationale..."
+                  value={decisionReason}
+                  onChange={(e) => setDecisionReason(e.target.value)}
+                  style={{ flex: 1 }}
+                />
+                <button className="btn sm" onClick={() => recordDecision('keep')}>Keep</button>
+                <button className="btn sm danger" onClick={() => recordDecision('cancel')}>Cancel</button>
               </div>
-            )}
+              {detail.decisions.length > 0 && (
+                <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+                  Latest: <strong style={{ color: 'var(--text)' }}>{detail.decisions[0].decision.toUpperCase()}</strong> ({detail.decisions[0].created_at.slice(0, 10)})
+                  {detail.decisions[0].reason ? ` — ${detail.decisions[0].reason}` : ''}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
 
+      {/* Evidence Transactions */}
       <div className="card">
-        <h3>Evidence Transactions ({detail.evidence_transactions.length})</h3>
+        <div className="card-header">
+          <h3>Evidence Transactions ({detail.evidence_transactions.length})</h3>
+        </div>
         <div className="table-wrap">
           <table>
             <thead>
@@ -503,7 +668,7 @@ function SeriesDetailPanel({ id, onBack }: { id: string; onBack: () => void }) {
                 <th>Date</th>
                 <th>Raw Merchant</th>
                 <th>Category</th>
-                <th>Amount</th>
+                <th style={{ textAlign: 'right' }}>Amount</th>
               </tr>
             </thead>
             <tbody>
@@ -512,7 +677,7 @@ function SeriesDetailPanel({ id, onBack }: { id: string; onBack: () => void }) {
                   <td className="num">{t.date}</td>
                   <td>{t.merchant_raw}</td>
                   <td className="muted">{t.category || '—'}</td>
-                  <td className="num">{fmtMoney(Math.abs(t.amount))}</td>
+                  <td className="num" style={{ textAlign: 'right', fontWeight: 600 }}>{fmtMoney(Math.abs(t.amount))}</td>
                 </tr>
               ))}
             </tbody>

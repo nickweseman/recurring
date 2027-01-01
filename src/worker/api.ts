@@ -53,10 +53,25 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     const monthlyTotal = round2(activeExpenses.reduce((a, s) => a + monthlyAmount(s.expected_amount, s.cadence_days), 0));
     const annualTotal = round2(activeExpenses.reduce((a, s) => a + annualizeAmount(s.expected_amount, s.cadence_days), 0));
     const forecast30 = buildForecast(accounts, series, effectiveAsOf, 30);
+    const forecast60 = buildForecast(accounts, series, effectiveAsOf, 56);
     const openFindings = findings.filter((f) => f.status === 'open');
     const reviewQueueCount = series.filter((s) => s.status === 'review' || s.status === 'predicted_from_email').length;
     const txs = await listTransactions(env.DB, 5000);
     const inflation = buildPersonalInflationIndex(series, txs, effectiveAsOf);
+
+    const upcomingCancelBy = series
+      .filter((s) => (s.status === 'active' || s.status === 'review' || s.status === 'predicted_from_email') && s.series_type === 'expense')
+      .filter((s) => s.cancel_by_date >= effectiveAsOf)
+      .sort((a, b) => a.cancel_by_date.localeCompare(b.cancel_by_date))
+      .slice(0, 6)
+      .map((s) => ({
+        id: s.id,
+        display_name: s.display_name,
+        cadence: s.cadence,
+        expected_amount: s.expected_amount,
+        cancel_by_date: s.cancel_by_date,
+        next_expected_date: s.next_expected_date,
+      }));
 
     return jsonResponse({
       as_of_date: effectiveAsOf,
@@ -65,11 +80,19 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
       next_30_days_total: forecast30.total_expected,
       next_30_days_count: forecast30.items.length,
       active_series_count: activeExpenses.length,
+      total_accounts_count: accounts.length,
       open_findings_count: openFindings.length,
       review_queue_count: reviewQueueCount,
       overdue_count: occurrences.filter((o) => o.state === 'overdue').length,
       stale_unknown_count: occurrences.filter((o) => o.state === 'unknown_stale').length,
       inflation_yoy_pct: inflation.yoy_pct,
+      upcoming_weeks: forecast60.weeks.map((w) => ({
+        week_start: w.week_start,
+        total_expected: w.total_expected,
+        is_big_week: w.is_big_week,
+        count: w.items.length,
+      })),
+      upcoming_cancel_by: upcomingCancelBy,
       sync_state: syncRows.results || [],
       latest_backtest: latestBt
         ? {

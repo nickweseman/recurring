@@ -3,15 +3,14 @@
 Series-level recurring expense, renewal, and cash-flow auditor built on Cloudflare Workers with Static Assets, D1, Cron Triggers, Workers AI, and Cloudflare Email Sending, exposing a dual-auth MCP server (`/mcp`).
 
 ## Status (as of 2027-01-01)
-- Core detection engine, expected-vs-actual matcher, 90-day forecast, checking cash-flow safety, backtest engine, dual-auth MCP/OAuth 2.1 server, Pass 2 Tier A & Tier B services, and responsive React SPA implemented.
+- Core detection engine, expected-vs-actual matcher, 90-day forecast, checking cash-flow safety, backtest engine, dual-auth MCP/OAuth 2.1 server, Pass 2 Tier A & Tier B services, and executive-polished responsive React SPA (desktop sidebar + mobile nav, SVG charts for 8-week horizon / amount history / cash-flow safety curves, merchant avatars, paginated 435+ series & 363+ accounts tables) implemented.
 - Automated tests: **20 passed (20)** across `tests/engine.test.ts` (17) and `tests/mcp-auth.test.ts` (3); `tsc --noEmit` and `vite build` pass.
-- Synthetic 18-month backtest (60d horizon as of `2026-10-18`): **Precision 93.55% · Recall 93.55% · F1 93.55%** (`TP 29, FP 2, FN 2`).
-- Headless Chromium verification passed across Dashboard, Series Detail (chart + evidence), Forecast Weekly Calendar + Cash-Flow Safety, Findings Inbox, and mobile `390x844` with **0 console errors** and **0 failed network requests** (not yet tested in Microsoft Edge or iPad Safari).
-- Provisioned & deployed live on Cloudflare: Worker `recurring-auditor` (`workers_dev: false`, `preview_urls: false`, cron `0 */6 * * *`), custom domain attached, Workers Builds auto-deploy on `master` verified live (build `6399cc16`, version `135fffb3`), D1 database `recurring-db` (`103122de-08f8-42b7-9a17-8be7a7db3082`, migration `0001_init.sql` applied remotely), and all 3 Access apps verified externally (`/` and `/oauth/authorize` → 302 Access PIN, `/.well-known/oauth-protected-resource` → 200 JSON, `/mcp` unauth → 401 with `resource_metadata`).
+- Live Monarch MCP sync verified end-to-end (Streamable HTTP `initialize` + `Mcp-Session-Id` + FastMCP `structuredContent.result` unwrap + $O(T)$ indexed engine): 363 accounts, 5,337 transactions (18-month backfill `2025-07-05` → `2026-12-31`), 435 detected series.
+- Provisioned & deployed live on Cloudflare: Worker `recurring-auditor` (`workers_dev: false`, `preview_urls: false`, cron `0 */6 * * *`), custom domain attached, Workers Builds auto-deploy on `master` verified live, D1 database `recurring-db` (`103122de-08f8-42b7-9a17-8be7a7db3082`, migration `0001_init.sql` applied remotely), and all 3 Access apps verified externally (`/` and `/oauth/authorize` → 302 Access PIN, `/.well-known/oauth-protected-resource` → 200 JSON, `/mcp` unauth → 401 with `resource_metadata`).
 - Deploy path: push to `master` = deploy via Cloudflare Workers Builds (D1 migrations first, then `vite build` + Worker deploy). Rollback via Cloudflare Workers Deployments or `git revert`.
 
 ## Where work picks up next
-- Set the 3 remaining token secrets on `recurring-auditor` (`MONARCH_MCP_TOKEN`, `YAHOO_MCP_TOKEN`, `MCP_BEARER_TOKEN_HASH`), run initial chunked Monarch backfill from Accounts, and confirm real-history backtest numbers + green dot on the index health check.
+- Run real-history Backtest on Accounts, test Yahoo MCP email receipt sync, confirm the green dot on the index health check, and verify the polished UI in Microsoft Edge and iPad Safari.
 
 ## Layout
 - `src/engine/` — Pure TypeScript detection, normalization, expected-vs-actual matching, forecasting, cash-flow safety, card optimization, inflation index, quarterly review, backtest, and generic synthetic fixtures.
