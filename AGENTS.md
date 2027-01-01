@@ -5,11 +5,13 @@ Series-level recurring expense, renewal, and cash-flow auditor built on Cloudfla
 ## Status (as of 2027-01-01)
 - Core detection engine, expected-vs-actual matcher, 90-day forecast, checking cash-flow safety, backtest engine, dual-auth MCP/OAuth 2.1 server, Pass 2 Tier A & Tier B services, and responsive React SPA implemented.
 - Automated tests: **20 passed (20)** across `tests/engine.test.ts` (17) and `tests/mcp-auth.test.ts` (3); `tsc --noEmit` and `vite build` pass.
-- D1 database `recurring-db` (`103122de-08f8-42b7-9a17-8be7a7db3082`) provisioned on Cloudflare.
+- Synthetic 18-month backtest (60d horizon as of `2026-10-18`): **Precision 93.55% · Recall 93.55% · F1 93.55%** (`TP 29, FP 2, FN 2`).
+- Headless Chromium verification passed across Dashboard, Series Detail (chart + evidence), Forecast Weekly Calendar + Cash-Flow Safety, Findings Inbox, and mobile `390x844` with **0 console errors** and **0 failed network requests** (not yet tested in Microsoft Edge or iPad Safari).
+- Provisioned on Cloudflare: D1 database `recurring-db` (`103122de-08f8-42b7-9a17-8be7a7db3082`, migration `0001_init.sql` applied remotely) and all 3 Access apps on the custom domain (whole-host with `Nick only` + `Index health check`, `/mcp` AI bypass, OAuth machine endpoints AI bypass).
 - Deploy path: push to `master` = deploy via Cloudflare Workers Builds (D1 migrations first, then `vite build` + Worker deploy). Rollback via Cloudflare Workers Deployments or `git revert`.
 
 ## Where work picks up next
-- Connect upstream secrets (`MONARCH_MCP_URL`, `MONARCH_MCP_TOKEN`, `YAHOO_MCP_URL`, `YAHOO_MCP_TOKEN`, `MCP_BEARER_TOKEN_HASH`, `DIGEST_TO_EMAIL`, `DIGEST_FROM_EMAIL`, `PUBLIC_ORIGIN`) on the Worker, run initial chunked Monarch backfill, and confirm real-history backtest numbers and green dot on the index health check.
+- Connect `nickweseman/recurring` in Cloudflare Workers Builds (custom domain + `npm run deploy` build command), set Worker secrets (`PUBLIC_ORIGIN`, `MONARCH_MCP_URL`, `MONARCH_MCP_TOKEN`, `YAHOO_MCP_URL`, `YAHOO_MCP_TOKEN`, `MCP_BEARER_TOKEN_HASH`, `DIGEST_TO_EMAIL`, `DIGEST_FROM_EMAIL`), run initial chunked Monarch backfill, and confirm real-history backtest numbers, live `/mcp` 401 probe, and green dot on the index health check.
 
 ## Layout
 - `src/engine/` — Pure TypeScript detection, normalization, expected-vs-actual matching, forecasting, cash-flow safety, card optimization, inflation index, quarterly review, backtest, and generic synthetic fixtures.
