@@ -137,15 +137,86 @@ function extractMcpToolPayload(result: unknown): unknown {
   if (!result || typeof result !== 'object') return result;
   const r = result as { content?: Array<{ type: string; text?: string }>; structuredContent?: unknown };
   if (r.structuredContent) return r.structuredContent;
-  const firstText = r.content?.find((c) => c.type === 'text' && c.text)?.text;
-  if (firstText) {
+  const texts = (r.content || [])
+    .filter((c) => c.type === 'text' && typeof c.text === 'string')
+    .map((c) => c.text as string);
+  if (texts.length === 1) {
     try {
-      return JSON.parse(firstText);
+      return JSON.parse(texts[0]);
     } catch {
-      return firstText;
+      return texts[0];
     }
   }
+  if (texts.length > 1) {
+    const parsedItems = texts.map((t) => {
+      try {
+        return JSON.parse(t);
+      } catch {
+        return t;
+      }
+    });
+    return parsedItems;
+  }
   return result;
+}
+
+function findArrayInPayload(payload: unknown, preferredKeys: string[]): Record<string, unknown>[] {
+  if (Array.isArray(payload)) {
+    return payload.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
+  }
+  if (!payload || typeof payload !== 'object') return [];
+  const obj = payload as Record<string, unknown>;
+  for (const key of preferredKeys) {
+    const val = obj[key];
+    if (Array.isArray(val)) {
+      return val.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
+    }
+    if (val && typeof val === 'object') {
+      const nested = findArrayInPayload(val, ['results', 'items', 'nodes', 'edges', ...preferredKeys]);
+      if (nested.length > 0) return nested;
+    }
+  }
+  // Fallback: search any nested object/array one level deep
+  for (const val of Object.values(obj)) {
+    if (Array.isArray(val) && val.length > 0 && typeof val[0] === 'object') {
+      return val as Record<string, unknown>[];
+    }
+    if (val && typeof val === 'object') {
+      const nested = findArrayInPayload(val, ['results', 'items', 'nodes', ...preferredKeys]);
+      if (nested.length > 0) return nested;
+    }
+  }
+  return [];
+}
+
+function buildTxArguments(
+  inputSchema: Record<string, unknown> | undefined,
+  startDate: string,
+  endDate: string
+): Record<string, unknown> {
+  const props = (inputSchema?.properties || {}) as Record<string, unknown>;
+  const keys = Object.keys(props);
+  const args: Record<string, unknown> = {};
+
+  const startKey = keys.find((k) => /^(start_?date|from_?date|since|after)$/i.test(k)) || 'start_date';
+  const endKey = keys.find((k) => /^(end_?date|to_?date|until|before)$/i.test(k)) || 'end_date';
+  const limitKey = keys.find((k) => /^(limit|page_?size|count|max_?results)$/i.test(k)) || 'limit';
+
+  args[startKey] = startDate;
+  args[endKey] = endDate;
+  if (keys.length === 0 || keys.includes(limitKey)) {
+    args[limitKey] = 1000;
+  }
+  return args;
+}
+
+function describePayloadShape(payload: unknown): string {
+  if (Array.isArray(payload)) return `array(len=${payload.length})`;
+  if (payload && typeof payload === 'object') {
+    return `object(keys=${Object.keys(payload as Record<string, unknown>).slice(0, 8).join(',')})`;
+  }
+  if (typeof payload === 'string') return `string(len=${payload.length}, preview=${payload.slice(0, 80).replace(/\s+/g, ' ')})`;
+  return typeof payload;
 }
 
 export interface MonarchSchemaInspection {
@@ -229,16 +300,22 @@ export async function syncMonarchChunk(env: Env, options?: { fullReset?: boolean
   try {
     const session = await openUpstreamSession(env.MONARCH_MCP_URL, env.MONARCH_MCP_TOKEN);
     const listRes = (await callUpstreamMcp(env.MONARCH_MCP_URL, env.MONARCH_MCP_TOKEN, 'tools/list', {}, session)) as {
-      tools?: Array<{ name: string }>;
+      tools?: Array<{ name: string; inputSchema?: Record<string, unknown> }>;
     };
-    const tools = (listRes?.tools || []).map((t) => t.name);
-    const accountsTool =
-      tools.find((t) => /account/i.test(t) && /list|get/i.test(t)) || tools.find((t) => /account/i.test(t)) || null;
-    const transactionsTool =
-      tools.find((t) => /transaction/i.test(t) && /list|get|search/i.test(t)) ||
-      tools.find((t) => /transaction/i.test(t)) ||
+    const toolDefs = listRes?.tools || [];
+    const tools = toolDefs.map((t) => t.name);
+    const accountsToolDef =
+      toolDefs.find((t) => /^get_?accounts$|^list_?accounts$/i.test(t.name)) ||
+      toolDefs.find((t) => /account/i.test(t.name) && /list|get/i.test(t.name) && !/history|holding|balance/i.test(t.name)) ||
+      toolDefs.find((t) => /account/i.test(t.name)) ||
       null;
-    if (!accountsTool || !transactionsTool) {
+    const transactionsToolDef =
+      toolDefs.find((t) => /^get_?transactions$|^list_?transactions$|^search_?transactions$/i.test(t.name)) ||
+      toolDefs.find((t) => /transaction/i.test(t.name) && /list|get|search/i.test(t.name) && !/detail|categor|split|update|create|delete/i.test(t.name)) ||
+      toolDefs.find((t) => /transaction/i.test(t.name)) ||
+      null;
+
+    if (!accountsToolDef || !transactionsToolDef) {
       throw new Error(`Missing expected tools on Monarch MCP. Found: ${tools.join(', ') || 'none'}`);
     }
 
@@ -247,37 +324,54 @@ export async function syncMonarchChunk(env: Env, options?: { fullReset?: boolean
       env.MONARCH_MCP_URL,
       env.MONARCH_MCP_TOKEN,
       'tools/call',
-      { name: accountsTool, arguments: {} },
+      { name: accountsToolDef.name, arguments: {} },
       session
     );
     const accPayload = extractMcpToolPayload(rawAccRes);
-    const rawAccounts = Array.isArray(accPayload)
-      ? accPayload
-      : Array.isArray((accPayload as Record<string, unknown>)?.accounts)
-        ? ((accPayload as Record<string, unknown>).accounts as Record<string, unknown>[])
-        : [];
+    const rawAccounts = findArrayInPayload(accPayload, ['accounts', 'items', 'results', 'data']);
 
     const mappedAccounts: Account[] = rawAccounts.map((a: Record<string, unknown>) => {
-      const rawType = String(a.type || a.accountType || 'other').toLowerCase();
+      const rawTypeObj = a.type && typeof a.type === 'object' ? (a.type as Record<string, unknown>) : null;
+      const rawType = String(rawTypeObj?.name || rawTypeObj?.display || a.type || a.accountType || 'other').toLowerCase();
       let type: Account['type'] = 'other';
-      if (rawType.includes('check')) type = 'checking';
+      if (rawType.includes('check') || rawType.includes('depository')) type = 'checking';
       else if (rawType.includes('sav')) type = 'savings';
       else if (rawType.includes('credit')) type = 'credit';
       else if (rawType.includes('loan') || rawType.includes('mortgage')) type = 'loan';
       else if (rawType.includes('invest') || rawType.includes('broker')) type = 'investment';
 
+      const subtypeObj = a.subtype && typeof a.subtype === 'object' ? (a.subtype as Record<string, unknown>) : null;
+      const subtypeStr = String(subtypeObj?.name || subtypeObj?.display || a.subtype || '');
+      if (subtypeStr.toLowerCase().includes('checking')) type = 'checking';
+      if (subtypeStr.toLowerCase().includes('savings')) type = 'savings';
+
+      const bal =
+        typeof a.currentBalance === 'number'
+          ? a.currentBalance
+          : typeof a.current_balance === 'number'
+            ? a.current_balance
+            : typeof a.displayBalance === 'number'
+              ? a.displayBalance
+              : typeof a.balance === 'number'
+                ? a.balance
+                : null;
+
       return {
-        id: String(a.id || a.accountId),
-        name: String(a.displayName || a.name || 'Account'),
-        institution: (a.institutionName as string) || ((a.institution as Record<string, unknown>)?.name as string) || null,
+        id: String(a.id || a.accountId || a.account_id),
+        name: String(a.displayName || a.display_name || a.name || 'Account'),
+        institution:
+          (a.institutionName as string) ||
+          (a.institution_name as string) ||
+          ((a.institution as Record<string, unknown>)?.name as string) ||
+          null,
         type,
-        subtype: (a.subtype as string) || null,
+        subtype: subtypeStr || null,
         mask: (a.mask as string) || null,
-        current_balance: typeof a.currentBalance === 'number' ? a.currentBalance : typeof a.balance === 'number' ? a.balance : null,
+        current_balance: bal,
         currency: String(a.currency || 'USD'),
-        is_active: a.isHidden ? false : true,
-        last_synced_at: String(a.updatedAt || a.lastSyncedAt || a.syncUpdatedAt || now),
-        last_transaction_date: (a.lastTransactionDate as string) || null,
+        is_active: a.isHidden || a.is_hidden ? false : true,
+        last_synced_at: String(a.updatedAt || a.updated_at || a.lastSyncedAt || a.last_synced_at || a.syncUpdatedAt || now),
+        last_transaction_date: (a.lastTransactionDate as string) || (a.last_transaction_date as string) || null,
       };
     });
 
@@ -304,43 +398,52 @@ export async function syncMonarchChunk(env: Env, options?: { fullReset?: boolean
     const startDate = cursor.backfillComplete ? addDays(today, -35) : addDays(endDate, -90);
     const clampedStart = startDate < oldestTarget ? oldestTarget : startDate;
 
+    const txArgs = buildTxArguments(transactionsToolDef.inputSchema, clampedStart, endDate);
     const rawTxRes = await callUpstreamMcp(
       env.MONARCH_MCP_URL,
       env.MONARCH_MCP_TOKEN,
       'tools/call',
       {
-        name: transactionsTool,
-        arguments: {
-          start_date: clampedStart,
-          end_date: endDate,
-          limit: 1000,
-        },
+        name: transactionsToolDef.name,
+        arguments: txArgs,
       },
       session
     );
     const txPayload = extractMcpToolPayload(rawTxRes);
-    const rawTxs = Array.isArray(txPayload)
-      ? txPayload
-      : Array.isArray((txPayload as Record<string, unknown>)?.transactions)
-        ? ((txPayload as Record<string, unknown>).transactions as Record<string, unknown>[])
-        : [];
+    const rawTxs = findArrayInPayload(txPayload, ['transactions', 'allTransactions', 'results', 'items', 'data']);
 
     const mappedTxs: Transaction[] = rawTxs
-      .filter((t: Record<string, unknown>) => t.id && (t.date || t.transactionDate))
+      .filter((t: Record<string, unknown>) => (t.id || t.transaction_id) && (t.date || t.transactionDate || t.transaction_date))
       .map((t: Record<string, unknown>) => {
         const merchantRaw = String(
-          (t.merchant as Record<string, unknown>)?.name || t.merchantName || t.plaidName || t.description || 'Unknown'
+          (t.merchant as Record<string, unknown>)?.name ||
+            t.merchantName ||
+            t.merchant_name ||
+            t.merchant ||
+            t.plaidName ||
+            t.plaid_name ||
+            t.description ||
+            'Unknown'
         );
         return {
-          id: String(t.id),
-          account_id: String((t.account as Record<string, unknown>)?.id || t.accountId || 'unknown'),
-          date: String(t.date || t.transactionDate).slice(0, 10),
+          id: String(t.id || t.transaction_id),
+          account_id: String(
+            (t.account as Record<string, unknown>)?.id || t.accountId || t.account_id || 'unknown'
+          ),
+          date: String(t.date || t.transactionDate || t.transaction_date).slice(0, 10),
           amount: Number(t.amount || 0),
           merchant_raw: merchantRaw,
           merchant_normalized: normalizeMerchant(merchantRaw).key,
-          category: String((t.category as Record<string, unknown>)?.name || t.categoryName || '') || null,
-          is_pending: Boolean(t.pending || t.isPending),
-          is_transfer: Boolean(t.isTransfer),
+          category:
+            String(
+              (t.category as Record<string, unknown>)?.name ||
+                t.categoryName ||
+                t.category_name ||
+                (typeof t.category === 'string' ? t.category : '') ||
+                ''
+            ) || null,
+          is_pending: Boolean(t.pending || t.isPending || t.is_pending),
+          is_transfer: Boolean(t.isTransfer || t.is_transfer),
           notes: (t.notes as string) || null,
         };
       });
@@ -366,13 +469,18 @@ export async function syncMonarchChunk(env: Env, options?: { fullReset?: boolean
 
     await recomputeAll(env.DB, today);
 
+    const diag =
+      mappedAccounts.length === 0 || mappedTxs.length === 0
+        ? ` [tools=${accountsToolDef.name}/${transactionsToolDef.name}; acc=${describePayloadShape(accPayload)}; tx=${describePayloadShape(txPayload)}]`
+        : '';
+
     return {
       source: 'monarch',
       status: 'ok',
       accountsSynced: mappedAccounts.length,
       transactionsSynced: mappedTxs.length,
       hasMoreChunks: !backfillDone,
-      message: `Synced ${mappedAccounts.length} accounts and ${mappedTxs.length} transactions (${clampedStart} to ${endDate}).`,
+      message: `Synced ${mappedAccounts.length} accounts and ${mappedTxs.length} transactions (${clampedStart} to ${endDate}).${diag}`,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
