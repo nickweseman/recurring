@@ -10,48 +10,127 @@ interface JsonRpcResponse {
   error?: { code: number; message: string };
 }
 
-async function callUpstreamMcp(
-  url: string,
-  bearerToken: string,
-  method: string,
-  params?: Record<string, unknown>
-): Promise<unknown> {
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-      Authorization: `Bearer ${bearerToken}`,
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: Date.now(),
-      method,
-      params: params || {},
-    }),
-  });
+interface UpstreamMcpSession {
+  url: string;
+  bearerToken: string;
+  sessionId?: string | null;
+}
 
-  if (!resp.ok) {
-    throw new Error(`Upstream MCP HTTP ${resp.status} from ${new URL(url).host}`);
+async function rawMcpPost(
+  session: UpstreamMcpSession,
+  payload: Record<string, unknown>
+): Promise<{ status: number; sessionId: string | null; data: JsonRpcResponse | null; rawText: string }> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json, text/event-stream',
+    Authorization: `Bearer ${session.bearerToken}`,
+  };
+  if (session.sessionId) {
+    headers['Mcp-Session-Id'] = session.sessionId;
   }
 
+  const resp = await fetch(session.url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+
+  const newSessionId = resp.headers.get('mcp-session-id') || resp.headers.get('Mcp-Session-Id');
   const contentType = resp.headers.get('content-type') || '';
-  if (contentType.includes('text/event-stream')) {
-    const text = await resp.text();
-    const dataLine = text
+  const rawText = await resp.text();
+
+  if (!resp.ok) {
+    return { status: resp.status, sessionId: newSessionId, data: null, rawText };
+  }
+
+  if (!rawText.trim()) {
+    return { status: resp.status, sessionId: newSessionId, data: null, rawText };
+  }
+
+  if (contentType.includes('text/event-stream') || rawText.includes('\ndata:') || rawText.startsWith('event:') || rawText.startsWith('data:')) {
+    const dataLine = rawText
       .split('\n')
       .map((l) => l.trim())
       .filter((l) => l.startsWith('data:'))
       .pop();
-    if (!dataLine) throw new Error('Empty SSE response from upstream MCP');
-    const parsed = JSON.parse(dataLine.slice(5).trim()) as JsonRpcResponse;
-    if (parsed.error) throw new Error(parsed.error.message);
-    return parsed.result;
+    if (!dataLine) {
+      return { status: resp.status, sessionId: newSessionId, data: null, rawText };
+    }
+    return {
+      status: resp.status,
+      sessionId: newSessionId,
+      data: JSON.parse(dataLine.slice(5).trim()) as JsonRpcResponse,
+      rawText,
+    };
   }
 
-  const parsed = (await resp.json()) as JsonRpcResponse;
-  if (parsed.error) throw new Error(parsed.error.message);
-  return parsed.result;
+  return {
+    status: resp.status,
+    sessionId: newSessionId,
+    data: JSON.parse(rawText) as JsonRpcResponse,
+    rawText,
+  };
+}
+
+async function openUpstreamSession(url: string, bearerToken: string): Promise<UpstreamMcpSession> {
+  const session: UpstreamMcpSession = { url, bearerToken, sessionId: null };
+  const initRes = await rawMcpPost(session, {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'recurring-auditor', version: '1.0.0' },
+    },
+  });
+
+  if (initRes.status >= 400) {
+    throw new Error(
+      `Upstream MCP HTTP ${initRes.status} on initialize from ${new URL(url).host}: ${initRes.rawText.slice(0, 200)}`
+    );
+  }
+  if (initRes.data?.error) {
+    throw new Error(`Upstream MCP initialize error: ${initRes.data.error.message}`);
+  }
+  if (initRes.sessionId) {
+    session.sessionId = initRes.sessionId;
+  }
+
+  // Best-effort notifications/initialized (some servers expect it before tools/list)
+  await rawMcpPost(session, {
+    jsonrpc: '2.0',
+    method: 'notifications/initialized',
+    params: {},
+  }).catch(() => undefined);
+
+  return session;
+}
+
+async function callUpstreamMcp(
+  url: string,
+  bearerToken: string,
+  method: string,
+  params?: Record<string, unknown>,
+  existingSession?: UpstreamMcpSession
+): Promise<unknown> {
+  const session = existingSession || (await openUpstreamSession(url, bearerToken));
+  const res = await rawMcpPost(session, {
+    jsonrpc: '2.0',
+    id: Date.now(),
+    method,
+    params: params || {},
+  });
+
+  if (res.status >= 400) {
+    throw new Error(
+      `Upstream MCP HTTP ${res.status} on ${method} from ${new URL(url).host}: ${res.rawText.slice(0, 200)}`
+    );
+  }
+  if (res.data?.error) {
+    throw new Error(res.data.error.message);
+  }
+  return res.data?.result;
 }
 
 function extractMcpToolPayload(result: unknown): unknown {
@@ -148,16 +227,29 @@ export async function syncMonarchChunk(env: Env, options?: { fullReset?: boolean
     .run();
 
   try {
-    const schema = await inspectMonarchSchema(env);
-    if (!schema.reachable || !schema.accountsTool || !schema.transactionsTool) {
-      throw new Error(schema.notes.join('; '));
+    const session = await openUpstreamSession(env.MONARCH_MCP_URL, env.MONARCH_MCP_TOKEN);
+    const listRes = (await callUpstreamMcp(env.MONARCH_MCP_URL, env.MONARCH_MCP_TOKEN, 'tools/list', {}, session)) as {
+      tools?: Array<{ name: string }>;
+    };
+    const tools = (listRes?.tools || []).map((t) => t.name);
+    const accountsTool =
+      tools.find((t) => /account/i.test(t) && /list|get/i.test(t)) || tools.find((t) => /account/i.test(t)) || null;
+    const transactionsTool =
+      tools.find((t) => /transaction/i.test(t) && /list|get|search/i.test(t)) ||
+      tools.find((t) => /transaction/i.test(t)) ||
+      null;
+    if (!accountsTool || !transactionsTool) {
+      throw new Error(`Missing expected tools on Monarch MCP. Found: ${tools.join(', ') || 'none'}`);
     }
 
     // 1. Fetch accounts
-    const rawAccRes = await callUpstreamMcp(env.MONARCH_MCP_URL, env.MONARCH_MCP_TOKEN, 'tools/call', {
-      name: schema.accountsTool,
-      arguments: {},
-    });
+    const rawAccRes = await callUpstreamMcp(
+      env.MONARCH_MCP_URL,
+      env.MONARCH_MCP_TOKEN,
+      'tools/call',
+      { name: accountsTool, arguments: {} },
+      session
+    );
     const accPayload = extractMcpToolPayload(rawAccRes);
     const rawAccounts = Array.isArray(accPayload)
       ? accPayload
@@ -212,14 +304,20 @@ export async function syncMonarchChunk(env: Env, options?: { fullReset?: boolean
     const startDate = cursor.backfillComplete ? addDays(today, -35) : addDays(endDate, -90);
     const clampedStart = startDate < oldestTarget ? oldestTarget : startDate;
 
-    const rawTxRes = await callUpstreamMcp(env.MONARCH_MCP_URL, env.MONARCH_MCP_TOKEN, 'tools/call', {
-      name: schema.transactionsTool,
-      arguments: {
-        start_date: clampedStart,
-        end_date: endDate,
-        limit: 1000,
+    const rawTxRes = await callUpstreamMcp(
+      env.MONARCH_MCP_URL,
+      env.MONARCH_MCP_TOKEN,
+      'tools/call',
+      {
+        name: transactionsTool,
+        arguments: {
+          start_date: clampedStart,
+          end_date: endDate,
+          limit: 1000,
+        },
       },
-    });
+      session
+    );
     const txPayload = extractMcpToolPayload(rawTxRes);
     const rawTxs = Array.isArray(txPayload)
       ? txPayload
@@ -309,22 +407,29 @@ export async function syncYahooEmailReceipts(env: Env): Promise<SyncRunResult> {
   }
 
   try {
-    const toolsRes = (await callUpstreamMcp(env.YAHOO_MCP_URL, env.YAHOO_MCP_TOKEN, 'tools/list')) as {
+    const session = await openUpstreamSession(env.YAHOO_MCP_URL, env.YAHOO_MCP_TOKEN);
+    const toolsRes = (await callUpstreamMcp(env.YAHOO_MCP_URL, env.YAHOO_MCP_TOKEN, 'tools/list', {}, session)) as {
       tools?: Array<{ name: string }>;
     };
     const tools = (toolsRes?.tools || []).map((t) => t.name);
     const searchTool = tools.find((t) => /search/i.test(t) && /mail|message|email/i.test(t)) || tools.find((t) => /search/i.test(t));
     if (!searchTool) {
-      throw new Error('No email search tool found on Yahoo MCP');
+      throw new Error(`No email search tool found on Yahoo MCP. Found: ${tools.join(', ') || 'none'}`);
     }
 
-    const rawRes = await callUpstreamMcp(env.YAHOO_MCP_URL, env.YAHOO_MCP_TOKEN, 'tools/call', {
-      name: searchTool,
-      arguments: {
-        query: 'receipt OR invoice OR subscription OR "free trial" OR "auto-renew" OR renewal',
-        limit: 30,
+    const rawRes = await callUpstreamMcp(
+      env.YAHOO_MCP_URL,
+      env.YAHOO_MCP_TOKEN,
+      'tools/call',
+      {
+        name: searchTool,
+        arguments: {
+          query: 'receipt OR invoice OR subscription OR "free trial" OR "auto-renew" OR renewal',
+          limit: 30,
+        },
       },
-    });
+      session
+    );
     const payload = extractMcpToolPayload(rawRes);
     const messages = Array.isArray(payload)
       ? payload
