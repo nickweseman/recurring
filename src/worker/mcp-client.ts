@@ -133,31 +133,43 @@ async function callUpstreamMcp(
   return res.data?.result;
 }
 
+function unwrapPayload(val: unknown, depth = 0): unknown {
+  if (depth > 3 || val === null || val === undefined) return val;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+      try {
+        return unwrapPayload(JSON.parse(trimmed), depth + 1);
+      } catch {
+        return val;
+      }
+    }
+    return val;
+  }
+  if (typeof val === 'object' && !Array.isArray(val)) {
+    const obj = val as Record<string, unknown>;
+    const keys = Object.keys(obj);
+    if (keys.length === 1 && keys[0] === 'result') {
+      return unwrapPayload(obj.result, depth + 1);
+    }
+  }
+  return val;
+}
+
 function extractMcpToolPayload(result: unknown): unknown {
-  if (!result || typeof result !== 'object') return result;
+  if (!result || typeof result !== 'object') return unwrapPayload(result);
   const r = result as { content?: Array<{ type: string; text?: string }>; structuredContent?: unknown };
-  if (r.structuredContent) return r.structuredContent;
+  if (r.structuredContent !== undefined) return unwrapPayload(r.structuredContent);
   const texts = (r.content || [])
     .filter((c) => c.type === 'text' && typeof c.text === 'string')
     .map((c) => c.text as string);
   if (texts.length === 1) {
-    try {
-      return JSON.parse(texts[0]);
-    } catch {
-      return texts[0];
-    }
+    return unwrapPayload(texts[0]);
   }
   if (texts.length > 1) {
-    const parsedItems = texts.map((t) => {
-      try {
-        return JSON.parse(t);
-      } catch {
-        return t;
-      }
-    });
-    return parsedItems;
+    return texts.map((t) => unwrapPayload(t));
   }
-  return result;
+  return unwrapPayload(result);
 }
 
 function findArrayInPayload(payload: unknown, preferredKeys: string[]): Record<string, unknown>[] {
@@ -380,13 +392,13 @@ export async function syncMonarchChunk(env: Env, options?: { fullReset?: boolean
     }
 
     // 2. Determine chunk window (90-day chunks going back 18 months)
-    const stateRow = await env.DB.prepare("SELECT cursor_json FROM sync_state WHERE source = 'monarch'").first<{
-      cursor_json: string | null;
-    }>();
+    const stateRow = await env.DB.prepare(
+      "SELECT cursor_json, transactions_synced FROM sync_state WHERE source = 'monarch'"
+    ).first<{ cursor_json: string | null; transactions_synced: number }>();
     const today = todayIso();
     const oldestTarget = addDays(today, -545); // ~18 months
     let cursor = { nextEndDate: today, backfillComplete: false };
-    if (!options?.fullReset && stateRow?.cursor_json) {
+    if (!options?.fullReset && stateRow?.cursor_json && (stateRow.transactions_synced || 0) > 0) {
       try {
         cursor = JSON.parse(stateRow.cursor_json);
       } catch {
