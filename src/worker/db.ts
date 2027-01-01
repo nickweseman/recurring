@@ -389,7 +389,7 @@ export async function recomputeAll(db: D1Database, asOfDate = todayIso()): Promi
   const occStmts = occurrences.map((o) =>
     db
       .prepare(
-        `INSERT INTO occurrences (id, series_id, expected_date, expected_amount, state, matched_tx_id, actual_date, actual_amount, note, updated_at)
+        `INSERT OR REPLACE INTO occurrences (id, series_id, expected_date, expected_amount, state, matched_tx_id, actual_date, actual_amount, note, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
